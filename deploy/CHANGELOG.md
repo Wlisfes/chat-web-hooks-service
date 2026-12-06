@@ -19,3 +19,10 @@
 - 机器侧操作：创建 Nacos `chat-web-hooks-service.yaml`（`server.port`、`simbank.secret`、`gateway`、`rabbitmq`）；Observe Nacos 增加 `hooks` 节点。
 - 验证命令：`yarn test`；部署后容器 `/health` 返回 200，Observe 发送后日志出现 `回执已转发`。
 - 回滚方法：停止 Hooks 容器；Observe 推送失败只记录告警，Dispatch 回执超时检查按短信ID查询补偿。
+
+### 本机部署网络边界
+
+- GitHub 托管任务负责源码检出、验证、镜像构建和部署文件编码，构建状态保留在 GitHub Actions。
+- `chat-home-server` 自托管部署任务禁止使用 `actions/checkout`，也不得从 `codeload.github.com` 下载源码或 Action。
+- 本机部署任务只接收 GitHub 构建任务输出的镜像引用和部署文件内容，然后从 GHCR 拉取镜像并执行本机 Docker 部署。
+- 本机任务权限固定为 `contents: none`、`packages: read`，避免 Actions 为读取仓库隐式准备源码。

@@ -13,10 +13,17 @@ export class HooksLoggerConsumer implements OnApplicationBootstrap {
     ) {}
 
     public async onApplicationBootstrap(): Promise<void> {
-        await this.rabbitmqService.consume<SkylineLoggerPayload>(SKYLINE_LOGGER_QUEUE, async payload => {
+        await this.rabbitmqService.consume<SkylineLoggerPayload>(SKYLINE_LOGGER_QUEUE, async payload => this.fetchRecord(payload))
+        this.logger.log(`已订阅操作日志队列：${SKYLINE_LOGGER_QUEUE}`)
+    }
+
+    /** 写入一条操作日志。入库失败拒绝消息，由队列死信保留供排查。 */
+    public async fetchRecord(payload: SkylineLoggerPayload): Promise<'ack' | 'reject'> {
+        try {
             await this.loggerService.record(payload)
             return 'ack'
-        })
-        this.logger.log(`已订阅操作日志队列：${SKYLINE_LOGGER_QUEUE}`)
+        } catch {
+            return 'reject'
+        }
     }
 }

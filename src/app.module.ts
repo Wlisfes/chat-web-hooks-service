@@ -19,14 +19,14 @@ import { HOOKS_RABBITMQ_VHOST } from '@/modules/simbank/simbank.constants'
 import { HooksLoggerModule } from '@/modules/logger/logger.module'
 import { SimbankModule } from '@/modules/simbank/simbank.module'
 
-/** 回执入队后由本服务串行写回发送状态，并带上原来绑在写回上的供应商计费事件。 */
+/** 回执入队后由本服务并发写回发送状态，并带上原来绑在写回上的供应商计费事件。 */
 async function setupHooksTopology(channel: ConfirmChannel): Promise<void> {
     await setupSimbankWebhookTopology(channel)
     await setupSrmUserBillingTopology(channel)
     await setupSkylineLoggerTopology(channel)
 }
 
-/** 回执接收服务：接收设备回执后入队，再逐条写回发送状态。 */
+/** 回执接收服务：接收设备回执后入队，再按 prefetch 有界并发写回发送状态。 */
 @Module({
     imports: [
         HttpResponseModule,

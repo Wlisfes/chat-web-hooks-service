@@ -109,9 +109,30 @@ function ensureSkylineDatabase(content, skylineConfig) {
     return `${content.trimEnd()}\ndatabase:\n${block}\n`
 }
 
-function withPrefetchOne(rabbitmq) {
-    if (/^\s+prefetch:/m.test(rabbitmq)) return rabbitmq.replace(/prefetch:\s*\d+/, 'prefetch: 1')
-    return `${rabbitmq.trimEnd()}\n  prefetch: 1`
+const HOOKS_PREFETCH_MIN = 1
+const HOOKS_PREFETCH_MAX = 64
+const HOOKS_PREFETCH_DEFAULT = 16
+
+/** 回执写回并发度 = RabbitMQ prefetch；设为 1 可回到逐条串行。 */
+function resolveHooksPrefetch(environment = process.env) {
+    const raw = environment.HOOKS_PREFETCH?.trim()
+    if (!raw) return HOOKS_PREFETCH_DEFAULT
+    const value = Number(raw)
+    if (!Number.isInteger(value) || value < HOOKS_PREFETCH_MIN || value > HOOKS_PREFETCH_MAX)
+        throw new Error(`HOOKS_PREFETCH 必须是 ${HOOKS_PREFETCH_MIN}-${HOOKS_PREFETCH_MAX} 之间的整数`)
+    return value
+}
+
+function withPrefetch(rabbitmq, prefetch) {
+    if (/^\s+prefetch:/m.test(rabbitmq)) return rabbitmq.replace(/prefetch:\s*\d+/, `prefetch: ${prefetch}`)
+    return `${rabbitmq.trimEnd()}\n  prefetch: ${prefetch}`
+}
+
+/** 幂等把已有 Hooks 配置的 prefetch 提升到当前目标值。 */
+function ensurePrefetch(content, prefetch) {
+    const rabbitmq = topLevelBlock(content, 'rabbitmq')
+    if (!rabbitmq) return content
+    return content.replace(rabbitmq, withPrefetch(rabbitmq, prefetch))
 }
 
 function createHooksConfig(source, environment = process.env) {
@@ -127,8 +148,9 @@ server:
 # 服务间调用与网关身份上下文验签配置；从现有服务复制，必须与 Gateway 保持一致。
 ${gateway}
 
-# 回执转发到 /chat-sms 虚拟主机的回执队列，由 Dispatch 消费；从 Dispatch 复制。
-${withPrefetchOne(rabbitmq)}
+# 回执转发到 /chat-sms 虚拟主机的回执队列，由 Hooks 并发写回；从 Dispatch 复制。
+# prefetch 同时决定未确认消息数与写回并发度，设为 1 可回到逐条串行。
+${withPrefetch(rabbitmq, resolveHooksPrefetch(environment))}
 ${databaseConfig(environment)}
 `
 }
@@ -138,7 +160,9 @@ function validateHooksConfig(content) {
     if (!/^rabbitmq:/m.test(content) || !content.includes('/chat-sms')) throw new Error('Hooks Nacos 配置缺少 rabbitmq（vhost /chat-sms）')
     if (!content.includes('chat-web-srm:')) throw new Error('Hooks Nacos 配置缺少 database.chat-web-srm')
     if (!content.includes('chat-web-skyline:')) throw new Error('Hooks Nacos 配置缺少 database.chat-web-skyline')
-    if (!/prefetch:\s*1\b/.test(content)) throw new Error('Hooks RabbitMQ prefetch 必须为 1，回执要逐条写回')
+    const prefetch = Number(/^\s+prefetch:\s*(\d+)/m.exec(content)?.[1])
+    if (!Number.isInteger(prefetch) || prefetch < HOOKS_PREFETCH_MIN || prefetch > HOOKS_PREFETCH_MAX)
+        throw new Error(`Hooks RabbitMQ prefetch 必须为 ${HOOKS_PREFETCH_MIN}-${HOOKS_PREFETCH_MAX} 之间的整数`)
     if (!content.includes('service_token:') || !content.includes('secret:')) throw new Error('Hooks Nacos 配置缺少网关凭据')
     return content
 }
@@ -149,7 +173,7 @@ async function ensureHooksConfig(environment = process.env) {
     if (!skyline) throw new Error('未找到 chat-web-skyline-service.yaml，无法复制 database.chat-web-skyline')
     const existing = await readConfig(dataId, environment)
     if (existing) {
-        const updated = ensureSkylineDatabase(existing, skyline)
+        const updated = ensurePrefetch(ensureSkylineDatabase(existing, skyline), resolveHooksPrefetch(environment))
         validateHooksConfig(updated)
         if (updated !== existing) await writeConfig(dataId, updated, environment)
         return updated !== existing
@@ -227,6 +251,8 @@ module.exports = {
     ensureGatewayRoute,
     ensurePublicPath,
     ensureSkylineDatabase,
+    ensurePrefetch,
+    resolveHooksPrefetch,
     skylineDatabaseBlock,
     HOOKS_PUBLIC_PATH
 }

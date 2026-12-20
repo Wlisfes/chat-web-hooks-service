@@ -102,7 +102,27 @@ test('回执接口开放访问：不需要签名头，DTO 校验必填字段，�
     }
 })
 
-test('回执消费者串行写回，上一条未完成时下一条等待', async () => {
+test('回执消费者按 prefetch 有界并发写回，超出上限的任务排队', async () => {
+    const { SimbankWebhookConsumer } = require('../dist/modules/simbank/simbank.consumer')
+    let running = 0
+    let peak = 0
+    const status = {
+        apply: async () => {
+            running += 1
+            peak = Math.max(peak, running)
+            await new Promise(resolve => setTimeout(resolve, 10))
+            running -= 1
+            return 'ack'
+        }
+    }
+    const config = { get: () => 2 }
+    const consumer = new SimbankWebhookConsumer({}, status, config)
+    const results = await Promise.all(Array.from({ length: 6 }, (_, index) => consumer.fetchWebhook({ msgId: `m${index}` })))
+    assert.deepEqual(results, Array(6).fill('ack'))
+    assert.equal(peak, 2, '并发度应等于 rabbitmq.prefetch')
+})
+
+test('prefetch 为 1 时回到逐条串行，且上一条失败不挡住下一条', async () => {
     const { SimbankWebhookConsumer } = require('../dist/modules/simbank/simbank.consumer')
     const order = []
     let release
@@ -110,19 +130,23 @@ test('回执消费者串行写回，上一条未完成时下一条等待', async
     const status = {
         apply: async receipt => {
             order.push('start-' + receipt.msgId)
-            if (receipt.msgId === 'a') await gate
+            if (receipt.msgId === 'a') {
+                await gate
+                throw new Error('写回失败')
+            }
             order.push('end-' + receipt.msgId)
             return 'ack'
         }
     }
-    const consumer = new SimbankWebhookConsumer({}, status)
+    const consumer = new SimbankWebhookConsumer({}, status, { get: () => 1 })
     const first = consumer.fetchWebhook({ msgId: 'a' })
     const second = consumer.fetchWebhook({ msgId: 'b' })
     await new Promise(resolve => setTimeout(resolve, 10))
-    assert.deepEqual(order, ['start-a'])
+    assert.deepEqual(order, ['start-a'], '串行时第二条应等待')
     release()
-    assert.deepEqual(await Promise.all([first, second]), ['ack', 'ack'])
-    assert.deepEqual(order, ['start-a', 'end-a', 'start-b', 'end-b'])
+    await assert.rejects(first, /写回失败/)
+    assert.equal(await second, 'ack')
+    assert.deepEqual(order, ['start-a', 'start-b', 'end-b'])
 })
 
 test('写回只更新 submitted 记录，成功时补预付并记后付', async () => {

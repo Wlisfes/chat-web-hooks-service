@@ -4,12 +4,8 @@ import { APP_GUARD } from '@nestjs/core'
 import { AuthorizationGuard, AuthorizationModule, GatewayPrincipalGuard, GatewayPrincipalModule } from '@wlisfes/chat-web-base-schema/auth'
 import { HttpResponseModule } from '@wlisfes/chat-web-base-schema/interceptor'
 import { forRootNacosRuntimeOptions, NacosModule } from '@wlisfes/chat-web-base-schema/nacos'
-import {
-    RabbitmqModule,
-    setupSimbankWebhookTopology,
-    setupSkylineLoggerTopology,
-    setupSrmUserBillingTopology
-} from '@wlisfes/chat-web-base-schema/rabbitmq'
+import { RabbitmqModule, setupSimbankWebhookTopology } from '@wlisfes/chat-web-base-schema/rabbitmq'
+import { setupSkylineLoggerTopology, setupSrmUserBillingTopology } from '@wlisfes/chat-web-base-schema/rabbitmq'
 import type { ConfirmChannel } from 'amqplib'
 import { AppController } from '@/app.controller'
 import { AppService } from '@/app.service'
@@ -18,6 +14,7 @@ import { HealthModule } from '@/health/health.module'
 import { HOOKS_RABBITMQ_VHOST } from '@/modules/simbank/simbank.constants'
 import { HooksLoggerModule } from '@/modules/logger/logger.module'
 import { SimbankModule } from '@/modules/simbank/simbank.module'
+import { SendmockModule } from '@/modules/sendmock/sendmock.module'
 
 /** 回执入队后由本服务并发写回发送状态，并带上原来绑在写回上的供应商计费事件。 */
 async function setupHooksTopology(channel: ConfirmChannel): Promise<void> {
@@ -38,6 +35,7 @@ async function setupHooksTopology(channel: ConfirmChannel): Promise<void> {
         AuthorizationModule,
         HealthModule,
         SimbankModule,
+        SendmockModule,
         HooksLoggerModule
     ],
     controllers: [AppController],

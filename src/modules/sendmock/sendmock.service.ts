@@ -2,8 +2,8 @@ import { BadRequestException, Injectable, Logger, ServiceUnavailableException, U
 import { ConfigService } from '@nestjs/config'
 import { verifySendmockMetadata } from '@wlisfes/chat-web-base-schema/utils'
 import { isSendmockChannel, SendmockChannel, type SendmockChannelOutcome } from '@/modules/sendmock/sendmock.channel'
-import * as SendmockDto from '@/modules/sendmock/sendmock.dto'
 import { SendmockOutcomeDispatcher } from '@/modules/sendmock/sendmock.outcome.dispatcher'
+import * as SendmockDto from '@/modules/sendmock/sendmock.dto'
 
 /** Hooks 在 Nacos 中读取的 SendMock 回调验签密钥路径。 */
 const SENDMOCK_METADATA_SECRET_CONFIG_KEY = 'sendmock.sms_metadata_secret'
@@ -22,7 +22,11 @@ export class SendmockService {
     private readonly logger = new Logger(SendmockService.name)
 
     /** 校验回调 metadata 签名，配置缺失时闭拒绝，签名不符时拒绝。 */
-    public async httpSendmockSmsWebhook(body: SendmockDto.SendmockSmsWebhookDto): Promise<SendmockDto.SendmockWebhookResponseDto> {
+    public async httpSendmockSmsWebhook(body: SendmockDto.SendmockWebhookPayload): Promise<SendmockDto.SendmockWebhookResponseDto> {
+        if (SendmockDto.isSendmockEventEnvelope(body)) {
+            this.logger.log(`SendMock 通用事件已确认送达，不写回业务记录：id=${this.toLogText(body.id)}，type=${this.toLogText(body.type)}`)
+            return { accepted: true, ignored: true }
+        }
         const secret = this.configService.get<string>(SENDMOCK_METADATA_SECRET_CONFIG_KEY)
         if (typeof secret !== 'string' || secret.trim().length === 0) {
             this.logger.error(`SendMock 短信回调验签配置缺失：Nacos ${SENDMOCK_METADATA_SECRET_CONFIG_KEY}`)

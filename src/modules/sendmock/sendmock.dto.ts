@@ -50,4 +50,36 @@ export class SendmockSmsWebhookDto {
 export class SendmockWebhookResponseDto {
     @ApiProperty({ description: 'metadata 签名是否有效并已受理', example: true })
     accepted: boolean
+
+    @ApiProperty({ description: '通用 Webhook 事件仅确认送达，不参与短信状态写回', example: true, required: false })
+    ignored?: boolean
+}
+
+/** SendMock 通用 Webhook 发送的事件信封，与消息级原生状态回调使用不同协议。 */
+export interface SendmockEventEnvelope {
+    id: string
+    type: string
+    created_at: string
+    data: Record<string, unknown>
+}
+
+/** 原生短信状态回执或通用事件信封，仅前者验签并写回业务记录。 */
+export type SendmockWebhookPayload = SendmockSmsWebhookDto | SendmockEventEnvelope
+
+/** 只识别结构完整的通用事件信封，避免把普通回调字段误判为可忽略事件。 */
+export function isSendmockEventEnvelope(payload: unknown): payload is SendmockEventEnvelope {
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+        return false
+    }
+    const envelope = payload as Record<string, unknown>
+    return (
+        typeof envelope.id === 'string' &&
+        envelope.id.startsWith('evt_') &&
+        typeof envelope.type === 'string' &&
+        envelope.type.includes('.') &&
+        typeof envelope.created_at === 'string' &&
+        typeof envelope.data === 'object' &&
+        envelope.data !== null &&
+        !Array.isArray(envelope.data)
+    )
 }

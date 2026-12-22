@@ -5,9 +5,9 @@ const {
     validateHooksConfig,
     ensureGatewayRoute,
     ensurePublicPath,
-    ensureSkylineDatabase,
-    ensurePrefetch,
-    resolveHooksPrefetch
+    ensureSendmockMetadataSecret,
+    readSendmockMetadataSecret,
+    HOOKS_PUBLIC_PATH
 } = require('../deploy/bootstrap-nacos-config.cjs')
 
 const source = `server:
@@ -23,57 +23,86 @@ rabbitmq:
   username: dispatch
   password: pass
   vhost: /chat-sms
+  prefetch: 16
 redis:
   host: chat-web-redis
 `
 
-test('Hooks Nacos 配置包含 5110 和 /chat-sms RabbitMQ，包含 SRM 库连接和默认 prefetch 16，不包含回执密钥和 Redis', () => {
-    const content = createHooksConfig(source, { HOOKS_MYSQL_PASSWORD: 'db-pass' })
-    assert.throws(() => validateHooksConfig(content), /chat-web-skyline/)
+function validConfig() {
+    return createHooksConfig(source, { HOOKS_MYSQL_PASSWORD: 'db-pass' })
+}
+
+test('Hooks Nacos 配置只保留 SendMock 回调所需网关、RabbitMQ 和 SRM 数据库', () => {
+    const content = validConfig()
+    assert.equal(validateHooksConfig(content), content)
     assert.match(content, /port: 5110/)
     assert.doesNotMatch(content, /^simbank:/m)
+    assert.doesNotMatch(content, /chat-web-skyline|skyline:/)
     assert.match(content, /vhost: \/chat-sms/)
     assert.match(content, /prefetch: 16/)
     assert.match(content, /username: "chat_web_hooks_service"/)
     assert.doesNotMatch(content, /redis:/)
     assert.match(content, /database: "chat-web-srm"/)
+    assert.match(content, /^sendmock:\n  sms_metadata_secret: "[A-Za-z0-9_-]{43}"$/m)
 })
 
-test('已有 Hooks 配置缺少 Skyline 库时补上，已有节点不覆盖', () => {
-    const skyline = `database:\n  chat-web-skyline:\n    host: "mysql"\n    database: "chat-web-skyline"\n    username: "skyline"\n    password: "secret"\n`
-    const existing = createHooksConfig(source, { HOOKS_MYSQL_PASSWORD: 'db-pass' })
-    const updated = ensureSkylineDatabase(existing, skyline)
-    validateHooksConfig(updated)
-    assert.match(updated, /chat-web-skyline:\n    host: "mysql"/)
-    assert.equal(ensureSkylineDatabase(updated, skyline), updated)
-})
-
-test('来源缺少 rabbitmq 或配置缺少数据库时失败', () => {
-    assert.throws(() => createHooksConfig('gateway:\n  a: 1\n', {}), /rabbitmq/)
+test('来源缺少 RabbitMQ 或 vhost 不符时失败，已有合法配置不依赖 Skyline', () => {
+    assert.throws(() => createHooksConfig('gateway:\n  feign:\n    service_token: token\n', {}), /rabbitmq/)
+    assert.throws(
+        () => createHooksConfig(source.replace('/chat-sms', '/other'), { HOOKS_MYSQL_PASSWORD: 'db-pass' }),
+        /vhost 必须为 \/chat-sms/
+    )
     assert.throws(() => validateHooksConfig('server:\n  port: 5110\n'), /rabbitmq/)
+    assert.throws(() => validateHooksConfig(validConfig().replace('prefetch: 16', 'prefetch: 0')), /prefetch 必须为 1-64/)
+    assert.throws(() => validateHooksConfig(validConfig().replace('chat-web-srm:', 'chat-web-other:')), /chat-web-srm/)
 })
 
-test('已有配置的 prefetch 1 幂等提升为并发值，且回退到 1 时校验通过', () => {
-    assert.equal(resolveHooksPrefetch({}), 16)
-    assert.equal(resolveHooksPrefetch({ HOOKS_PREFETCH: '8' }), 8)
-    assert.throws(() => resolveHooksPrefetch({ HOOKS_PREFETCH: '0' }), /HOOKS_PREFETCH/)
-    assert.throws(() => resolveHooksPrefetch({ HOOKS_PREFETCH: '65' }), /HOOKS_PREFETCH/)
-
-    const skyline = `database:\n  chat-web-skyline:\n    host: "mysql"\n    database: "chat-web-skyline"\n    username: "skyline"\n    password: "secret"\n`
-    const legacy = ensureSkylineDatabase(createHooksConfig(source, { HOOKS_MYSQL_PASSWORD: 'db-pass', HOOKS_PREFETCH: '1' }), skyline)
-    assert.match(legacy, /prefetch: 1/)
-    validateHooksConfig(legacy)
-    const upgraded = ensurePrefetch(legacy, 16)
-    assert.match(upgraded, /prefetch: 16/)
-    assert.doesNotMatch(upgraded, /prefetch: 1\b/)
-    validateHooksConfig(upgraded)
-    assert.equal(ensurePrefetch(upgraded, 16), upgraded)
+test('已有 Nacos 配置缺少 SendMock 验签密钥时补上，已有密钥不被轮换', () => {
+    const base = `server:
+  port: 5110
+gateway:
+  feign:
+    service_token: token
+  principal:
+    secret: "secret"
+rabbitmq:
+  vhost: /chat-sms
+  prefetch: 16
+database:
+  chat-web-srm:
+    host: mysql
+`
+    const legacy = `${base}sendmock:\n  another_setting: 1\n`
+    assert.equal(readSendmockMetadataSecret(legacy), undefined)
+    assert.throws(() => validateHooksConfig(legacy), /sendmock\.sms_metadata_secret/)
+    const generated = ensureSendmockMetadataSecret(legacy)
+    const secret = readSendmockMetadataSecret(generated)
+    assert.equal(secret, readSendmockMetadataSecret(ensureSendmockMetadataSecret(generated)))
+    assert.equal(secret?.length, 43)
+    assert.match(generated, /^sendmock:\n  another_setting: 1\n  sms_metadata_secret: "[A-Za-z0-9_-]{43}"$/m)
+    validateHooksConfig(generated)
+    assert.equal(ensureSendmockMetadataSecret(generated, 'replacement-secret-with-at-least-32-chars'), generated)
+    const generatedWithoutSection = ensureSendmockMetadataSecret(base)
+    assert.equal(
+        readSendmockMetadataSecret(generatedWithoutSection),
+        readSendmockMetadataSecret(ensureSendmockMetadataSecret(generatedWithoutSection))
+    )
 })
 
-test('网关追加 /api/observe 路由和回执公开路径，重复执行不改动', () => {
+test('SendMock 验签密钥为空或过短时校验失败', () => {
+    const base = validConfig().slice(0, validConfig().indexOf('\n# SendMock 原生短信回调'))
+    assert.throws(() => validateHooksConfig(`${base}\nsendmock:\n  sms_metadata_secret: ""\n`), /sendmock\.sms_metadata_secret/)
+    assert.throws(() => validateHooksConfig(`${base}\nsendmock:\n  sms_metadata_secret: "too-short"\n`), /sendmock\.sms_metadata_secret/)
+    const minimum = `${base}\nsendmock:\n  sms_metadata_secret: "${'a'.repeat(32)}"\n`
+    assert.equal(validateHooksConfig(minimum), minimum)
+})
+
+test('网关登记 SendMock 回调路由和公开路径，重复执行不改动', () => {
     const gateway = '  auth:\n    enabled: true\n    publicPaths:\n      - /health\n  routes:\n    - id: srm\n      prefix: /api/srm\n'
     const updated = ensurePublicPath(ensureGatewayRoute(gateway))
-    assert.match(updated, /- id: observe-webhook\n      prefix: \/api\/observe\n      serviceName: chat-web-hooks-service/)
-    assert.match(updated, /publicPaths:\n      - \/api\/observe\/simbank\/webhook\n/)
+    assert.match(updated, /- id: hooks-sendmock-webhook\n      prefix: \/api\/hooks\n      serviceName: chat-web-hooks-service/)
+    assert.ok(updated.includes(`      - ${HOOKS_PUBLIC_PATH}\n`))
+    assert.equal(HOOKS_PUBLIC_PATH, '/api/hooks/sendmock/sms/webhook')
     assert.equal(ensurePublicPath(ensureGatewayRoute(updated)), updated)
+    assert.doesNotMatch(updated, /api\/observe|simbank/)
 })

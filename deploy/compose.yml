@@ -19,7 +19,7 @@ services:
       NODE_ENV: production
       PORT: 5110
       TZ: ${TZ:-Asia/Shanghai}
-    # Observe 经 Docker 网络调用 chat-web-hooks-service:5110；主机只绑定 127.0.0.1 用于健康检查和 Swagger。
+    # SendMock 经网关和 Docker 网络调用 chat-web-hooks-service:5110；主机只绑定 127.0.0.1 用于健康检查和 Swagger。
     ports:
       - '${HOST_BIND_IP:-127.0.0.1}:5110:5110'
     expose:

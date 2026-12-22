@@ -18,7 +18,7 @@ async function bootstrap() {
     app.use(createRequestLoggingMiddleware(process.env.NACOS_SERVICE_NAME))
     return await setupSwagger(app, {
         title: 'Chat Web Hooks 服务 API',
-        description: '回执接收服务：接收设备侧发送回执并转发到消息队列',
+        description: 'SendMock 回调服务：验签后按通道写回受支持的发送状态；短信通道同时发布计费发件箱事件',
         port: process.env.PORT,
         NODE_ENV: process.env.NODE_ENV ?? 'development'
     }).then(async event => {

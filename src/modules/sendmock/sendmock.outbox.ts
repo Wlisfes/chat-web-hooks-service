@@ -7,8 +7,8 @@ import {
     SMS_SRM_USER_BILLING_ROUTING_KEY,
     type SrmUserBillingPayload
 } from '@wlisfes/chat-web-base-schema/rabbitmq'
-import { toOutboxRow } from '@/modules/simbank/simbank.billing'
-import { ReceiptConcurrencyLimiter, resolveReceiptConcurrency } from '@/modules/simbank/simbank.receipt'
+import { toOutboxRow } from '@/modules/sendmock/sendmock.billing'
+import { resolveSendmockConcurrency, SendmockConcurrencyLimiter } from '@/modules/sendmock/sendmock.concurrency'
 import * as SrmSchema from '@wlisfes/chat-web-base-schema/chat-web-srm-mysql'
 
 const FLUSH_INTERVAL_MS = 10_000
@@ -19,9 +19,9 @@ const ERROR_MAX_LENGTH = 512
 
 /** 计费事件发件箱：和发送状态写在同一事务里，提交后发布。发布失败由定时补发，Finance 按 eventId 幂等。 */
 @Injectable()
-export class SimbankBillingOutbox implements OnApplicationBootstrap, OnApplicationShutdown {
-    private readonly logger = new Logger(SimbankBillingOutbox.name)
-    private readonly limiter: ReceiptConcurrencyLimiter
+export class SendmockBillingOutbox implements OnApplicationBootstrap, OnApplicationShutdown {
+    private readonly logger = new Logger(SendmockBillingOutbox.name)
+    private readonly limiter: SendmockConcurrencyLimiter
     private timer?: NodeJS.Timeout
     private flushing?: Promise<void>
     private drainRequested = false
@@ -31,8 +31,8 @@ export class SimbankBillingOutbox implements OnApplicationBootstrap, OnApplicati
         private readonly rabbitmqService: RabbitmqService,
         configService: ConfigService
     ) {
-        this.limiter = new ReceiptConcurrencyLimiter(
-            Math.min(FLUSH_MAX_CONCURRENCY, resolveReceiptConcurrency(configService.get('rabbitmq.prefetch')))
+        this.limiter = new SendmockConcurrencyLimiter(
+            Math.min(FLUSH_MAX_CONCURRENCY, resolveSendmockConcurrency(configService.get('rabbitmq.prefetch')))
         )
     }
 
@@ -42,11 +42,15 @@ export class SimbankBillingOutbox implements OnApplicationBootstrap, OnApplicati
     }
 
     public onApplicationShutdown(): void {
-        if (this.timer) clearInterval(this.timer)
+        if (this.timer) {
+            clearInterval(this.timer)
+        }
     }
 
     public async add(manager: EntityManager, billing: SrmUserBillingPayload | undefined): Promise<void> {
-        if (!billing) return
+        if (!billing) {
+            return
+        }
         await manager
             .createQueryBuilder()
             .insert()
@@ -71,8 +75,12 @@ export class SimbankBillingOutbox implements OnApplicationBootstrap, OnApplicati
         for (let round = 0; round < FLUSH_MAX_ROUNDS; round += 1) {
             this.drainRequested = false
             const processed = await this.publishPending()
-            if (processed === 0) return
-            if (processed < FLUSH_BATCH && !this.drainRequested) return
+            if (processed === 0) {
+                return
+            }
+            if (processed < FLUSH_BATCH && !this.drainRequested) {
+                return
+            }
         }
     }
 
@@ -110,7 +118,9 @@ export class SimbankBillingOutbox implements OnApplicationBootstrap, OnApplicati
                 })
             )
         )
-        if (published.length === 0) return rows.length
+        if (published.length === 0) {
+            return rows.length
+        }
         await repository
             .update({ keyId: In(published) }, { status: SrmSchema.TbSrmBillingOutboxStatus.PUBLISHED, publishedTime: new Date() })
             .catch(error => this.logger.error(`标记计费事件已发布失败：${error instanceof Error ? error.message : String(error)}`))

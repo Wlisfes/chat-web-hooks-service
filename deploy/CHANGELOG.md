@@ -1,5 +1,12 @@
 # Hooks 部署变更记录
 
+## 2026-12-22：改为处理 SendMock 原生短信回调
+
+- 变更内容：移除旧设备回执队列、Observe 接收接口和 Skyline 操作日志消费。Hooks 验签 SendMock 回调后直接写回 SRM 发送状态，成功或送达时写计费发件箱，失败不扣费；回调写回与状态迁移使用 `msgId`、`msgKeyId` 和条件更新保证幂等。
+- 机器侧操作：镜像升级后检查 Nacos `sendmock.sms_metadata_secret` 已配置；`bootstrap-nacos-config.cjs` 会幂等补充网关 `/api/hooks` 路由和回调公开路径。旧配置节点与队列权限不自动删除，确认没有旧实例使用后可手工清理。
+- 验证命令：`yarn format:check`、`yarn test`；部署后检查 `/health`，并用有效签名的 SendMock 短信验证回调尝试、SRM 发送状态及计费发件箱。
+- 回滚方法：回退 Hooks 与 Dispatch 镜像，并恢复旧实例依赖的网关路由、RabbitMQ 队列和 Nacos 配置；新版本已写回的发送记录及发件箱保留。
+
 ## 2026-11-19：消费操作日志并写入 Skyline 库
 
 - 变更内容：Hooks 订阅 `chat.skyline.logger`，把操作日志写入 `tb_skyline_logger`。Nacos 增加 `database.chat-web-skyline`，从 Skyline 配置复制，Hooks 不建表。

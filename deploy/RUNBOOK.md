@@ -2,37 +2,36 @@
 
 ## 运行基线
 
-| 项目                   | 基线                                                     |
-| ---------------------- | -------------------------------------------------------- |
-| 容器                   | `chat-web-hooks-service`                                 |
-| HTTP 端口              | `5110`（主机只绑定 `127.0.0.1`；Observe 经 Docker 网络访问） |
-| Nacos Data ID / 服务名 | `chat-web-hooks-service.yaml` / `chat-web-hooks-service` |
-| RabbitMQ               | 虚拟主机 `/chat-sms`，发布到 `chat.sms.simbank.webhook.exchange`   |
-| 数据库                 | `chat-web-srm` 写回执；`chat-web-skyline` 写操作日志，不建表 |
-| 部署目录               | `/opt/chat-web-hooks-service`                            |
+| 项目                   | 基线                                                               |
+| ---------------------- | ------------------------------------------------------------------ |
+| 容器                   | `chat-web-hooks-service`                                           |
+| HTTP 端口              | `5110`（主机绑定 `127.0.0.1`，网关经 Docker 网络转发回调）        |
+| Nacos Data ID / 服务名 | `chat-web-hooks-service.yaml` / `chat-web-hooks-service`           |
+| RabbitMQ               | 虚拟主机 `/chat-sms`，仅发布成功计费事件                           |
+| 数据库                 | `chat-web-srm`，读写发送记录和计费发件箱，不建表                   |
+| 部署目录               | `/opt/chat-web-hooks-service`                                      |
 
-## 职责
+## 职责与入口
 
-Observe 发送完成后推送回执，Hooks 不校验签名，按 `msgId:sendStatus` 去重后发布到 `chat.sms.simbank.webhook` 队列，再由本服务按 `rabbitmq.prefetch` 有界并发写回 `chat-web-srm` 的发送记录与计费发件箱。发布失败返回 503，Observe 按退避间隔重试。
+SendMock 发送短信时通过 `status_callback` 指向 `POST /api/hooks/sendmock/sms/webhook`。网关去掉 `/api/hooks` 前缀后转发到 Hooks 的 `POST /sendmock/sms/webhook`；该路径不要求用户登录态，Hooks 对 `metadata.signature` 做 HMAC-SHA256 验签。Hooks 按原生回调状态直接写回发送记录，成功或送达时在同一事务写入计费发件箱，提交后发布到 RabbitMQ。失败不扣费，中间态只确认。Hooks 不再消费设备回执队列或操作日志队列，不再连接 Skyline 数据库。
 
-## 首次部署前准备
+## 配置与部署
 
-1. 在 GitHub 创建仓库 `Wlisfes/chat-web-hooks-service`，注册带 `chat-home-server` 标签的自托管 Runner，创建 `production-home` 环境。
-2. 部署主机已存在外部网络 `chat-web-infrastructure`，以及 Finance 或 Gateway 的 `.env` 可供继承 Nacos 连接参数。
-3. 首次部署前在 Nacos 手工创建 `chat-web-hooks-service.yaml`，或由 `bootstrap-nacos-config.cjs` 从 `chat-web-dispatch-service.yaml` 复制 `gateway`、`rabbitmq` 自动生成（`simbank.secret` 取环境变量 `HOOKS_SIMBANK_SECRET`，未提供时随机生成）。
-4. Observe Nacos 增加 `hooks.url: http://chat-web-hooks-service:5110/observe/simbank/webhook`、`hooks.secret`（与 Hooks `simbank.secret` 相同）。
+1. Nacos 的 Hooks 配置需要 `server.port: 5110`、`gateway`、`rabbitmq`（vhost `/chat-sms`、整数 `prefetch`）、`database.chat-web-srm` 和 `sendmock.sms_metadata_secret`。
+2. 已有配置缺少验签密钥时，`node deploy/bootstrap-nacos-config.cjs` 会生成 32 字节随机值并写回，已有非空值保持不变。发送端使用同一个密钥给 `metadata` 签名。
+3. 同一脚本检查网关 `chat-web-gateway-service.yaml` 与开发配置，幂等登记 `/api/hooks` 到 `chat-web-hooks-service:5110`，并把 `/api/hooks/sendmock/sms/webhook` 加入公开路径。已有 `/api/hooks` 路由不覆盖。
+4. 旧 Observe、回执队列和 Skyline 日志配置不再由新代码读取。脚本不删除已有 Nacos 节点、交换机或账号权限；确认旧服务下线后再单独清理，避免影响仍运行的旧实例。
+5. 计费发件箱仍需 RabbitMQ，`/health` 只有数据库与 RabbitMQ 都就绪才返回 `UP`。`rabbitmq.prefetch` 只限制发件箱并发发布数，范围 1 到 64。
 
 ## 验证
 
 ```sh
 docker exec chat-web-hooks-service node -e "require('http').get('http://127.0.0.1:5110/health', r => process.exit(r.statusCode === 200 ? 0 : 1))"
-docker logs --tail 100 chat-web-hooks-service | grep '已订阅回执队列'
+docker logs --tail 100 chat-web-hooks-service
 ```
 
-## 回执并发与压测
+发送一条带有效 `status_callback` 和签名 `metadata` 的 SendMock 短信后，可依次检查日志中的 `验签通过`、`短信已送达` 或 `短信发送失败`，再核对 SRM 发送记录与计费发件箱。排查顺序如下：
 
-`rabbitmq.prefetch` 同时是共享包未确认消息上限与本服务写回并发上限（`ReceiptConcurrencyLimiter`，1–64，默认 16），计费发件箱按同值并发发布并连续 drain 到无待发事件。`bootstrap-nacos-config.cjs` 会幂等把已有配置的 prefetch 提升到 `HOOKS_PREFETCH`（默认 16），**改回 1 并重启 Hooks 即恢复逐条串行**，无需重新构建镜像。启动日志会打印 `RabbitMQ连接配置已解析 ... prefetch=N` 与 `已订阅回执队列 ... 并发上限=N`。
-
-批量压测（200 条模拟短信，约 400 次回执）发现回执链路真正的瓶颈不在 Hooks 写库，而在 Observe 经网关推送时网关每次查 Nacos 实例列表导致 3 秒超时。把 Observe 的 `gateway.hooks.simbank` 改为直连 `http://chat-web-hooks-service:5110/simbank/webhook` 后，推送失败从 423 次降到 29 次，Hooks 入队失败 0，队列无积压；200 并发直压 Hooks 接口 p95 约 310ms。详见 Observe 服务 README「回执提交地址」。
-
-排查顺序：先看 `docker logs chat-web-hooks-service` 有没有 `入队失败`，再看 RabbitMQ `chat.sms.simbank.webhook` 队列积压，最后看 Observe 的 `发送结果提交失败 / 送达回执推送失败` 是否超时。
+1. SendMock 消息详情的回调尝试：确认目标 URL、HTTP 状态码和响应正文。`401` 查双方密钥及签名元数据，`400` 查签名内的业务标识，`503` 查 Hooks 验签配置，`500` 查 Hooks 数据库日志。
+2. Hooks 日志：签名通过但记录未更新时，核对 `msgId`、`msgKeyId` 与 SRM 原始记录，并确认当前状态是否允许迁移；失败回调重复到达不会覆盖终态。
+3. 计费：成功或送达后查 `tb_srm_billing_outbox` 的 `status`、`attempts`、`last_error`。记录仍为待发布时查 Hooks 的 RabbitMQ 连接与日志；已发布而下游未处理时按 `eventId` 到 Finance 侧核对幂等消费。

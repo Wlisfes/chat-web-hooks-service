@@ -135,6 +135,20 @@ test('回调接口保留完整 metadata，签名有效才受理，配置缺失�
             }
         ])
 
+        const eventEnvelope = {
+            id: 'evt_01MAF3HPYKTX4PAEKYY9W8HARA',
+            type: 'sms.sent',
+            created_at: '2026-12-22T14:47:36.146Z',
+            data: { id: '01MAF3HPYJNK5SNJPT3NSC04KZ', status: 'queued', api: 'native' }
+        }
+        const ignoredEvent = await post(eventEnvelope)
+        assert.equal(ignoredEvent.status, 200)
+        assert.deepEqual(await ignoredEvent.json(), { accepted: true, ignored: true })
+        assert.equal(applied.length, 1)
+        const malformedNative = await post({ ...callback, status: undefined, from: undefined, to: undefined, metadata: undefined })
+        assert.equal(malformedNative.status, 400)
+        assert.equal(typeof (await malformedNative.json()).message, 'string')
+
         const forgedWithWrongSecret = await post({
             ...callback,
             metadata: signSendmockMetadata(BUSINESS_METADATA, OTHER_SECRET)

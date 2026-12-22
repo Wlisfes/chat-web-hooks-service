@@ -13,7 +13,7 @@
 
 ## 职责与入口
 
-SendMock 发送短信时通过 `status_callback` 指向 `POST /api/hooks/sendmock/sms/webhook`。网关去掉 `/api/hooks` 前缀后转发到 Hooks 的 `POST /sendmock/sms/webhook`；该路径不要求用户登录态，Hooks 对 `metadata.signature` 做 HMAC-SHA256 验签。Hooks 按原生回调状态直接写回发送记录，成功或送达时在同一事务写入计费发件箱，提交后发布到 RabbitMQ。失败不扣费，中间态只确认。Hooks 不再消费设备回执队列或操作日志队列，不再连接 Skyline 数据库。
+SendMock 发送短信时通过 `status_callback` 指向 `POST /api/hooks/sendmock/sms/webhook`。网关去掉 `/api/hooks` 前缀后转发到 Hooks 的 `POST /sendmock/sms/webhook`；该路径不要求用户登录态，Hooks 对 `metadata.signature` 做 HMAC-SHA256 验签。Hooks 按原生回调状态直接写回发送记录，成功或送达时在同一事务写入计费发件箱，提交后发布到 RabbitMQ。失败不扣费，中间态只确认。SendMock 通用事件信封也会发送到这里时，只确认送达并返回 `ignored: true`，不验签、不写回；通用事件规则应停用，原生状态回执是唯一写回来源。Hooks 不再消费设备回执队列或操作日志队列，不再连接 Skyline 数据库。
 
 ## 配置与部署
 

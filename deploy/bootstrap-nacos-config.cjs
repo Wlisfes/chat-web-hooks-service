@@ -1,6 +1,8 @@
 'use strict'
 
-/** 部署前准备 Hooks Nacos 配置，并给网关追加 /api/hooks 路由和回执公开路径。已有配置只校验，不覆盖人工修改。 */
+/** 部署前准备 Hooks Nacos 配置，并确保网关登记 SendMock 回调路由和公开路径。已有配置只补必要字段，不覆盖人工修改。 */
+
+const { randomBytes } = require('node:crypto')
 
 function required(name, environment = process.env) {
     const value = environment[name]
@@ -82,57 +84,33 @@ function databaseConfig(environment = process.env) {
 `
 }
 
-/** 从 Skyline 配置取出数据库连接，供 Hooks 写操作日志。不输出密码。 */
-function skylineDatabaseBlock(source) {
-    const database = topLevelBlock(source, 'database')
-    if (!database) throw new Error('Skyline Nacos 配置缺少 database.chat-web-skyline')
-    const lines = database.split('\n')
-    const start = lines.findIndex(line => line.trim() === 'chat-web-skyline:')
-    if (start < 0) throw new Error('Skyline Nacos 配置缺少 database.chat-web-skyline')
-    const block = [`  chat-web-skyline:`]
-    for (const line of lines.slice(start + 1)) {
-        if (line.trim() && !line.startsWith('    ')) break
-        block.push(line)
-    }
-    const content = block.join('\n').trimEnd()
-    if (!/host:/.test(content) || !/username:/.test(content) || !/password:/.test(content)) {
-        throw new Error('Skyline Nacos 配置 database.chat-web-skyline 缺少连接字段')
-    }
-    return content
+function readSendmockMetadataSecret(content) {
+    const sendmock = topLevelBlock(content, 'sendmock')
+    const matched = sendmock && /^\s+sms_metadata_secret:\s*(?:"([^"]+)"|'([^']+)'|([^\s#]+))\s*(?:#.*)?$/m.exec(sendmock)
+    return matched ? (matched[1] ?? matched[2] ?? matched[3]) : undefined
 }
 
-/** 已有 Hooks 配置缺少 Skyline 库时补上，已有节点不覆盖。 */
-function ensureSkylineDatabase(content, skylineConfig) {
-    if (content.includes('chat-web-skyline:')) return content
-    const block = skylineDatabaseBlock(skylineConfig)
-    if (/^database:/m.test(content)) return content.replace(/^database:\n/m, `database:\n${block}\n`)
-    return `${content.trimEnd()}\ndatabase:\n${block}\n`
+/** 已有 Nacos 配置缺少 SendMock 验签密钥时生成高熵值写入，已有非空值保持不变。 */
+function ensureSendmockMetadataSecret(content, secret = randomBytes(32).toString('base64url')) {
+    const currentSecret = readSendmockMetadataSecret(content)
+    if (currentSecret && currentSecret.trim()) return content
+    const sendmock = topLevelBlock(content, 'sendmock')
+    if (sendmock) {
+        const updatedBlock = /^\s+sms_metadata_secret:/m.test(sendmock)
+            ? sendmock.replace(/^(\s+sms_metadata_secret:).*$/m, `$1 ${JSON.stringify(secret)}`)
+            : `${sendmock.trimEnd()}\n  sms_metadata_secret: ${JSON.stringify(secret)}`
+        return content.replace(sendmock, updatedBlock)
+    }
+    return `${content.trimEnd()}\n\n# SendMock 原生短信回调 metadata 的 HMAC-SHA256 验签密钥，发送端使用相同值。\nsendmock:\n  sms_metadata_secret: ${JSON.stringify(secret)}\n`
 }
 
 const HOOKS_PREFETCH_MIN = 1
 const HOOKS_PREFETCH_MAX = 64
 const HOOKS_PREFETCH_DEFAULT = 16
 
-/** 回执写回并发度 = RabbitMQ prefetch；设为 1 可回到逐条串行。 */
-function resolveHooksPrefetch(environment = process.env) {
-    const raw = environment.HOOKS_PREFETCH?.trim()
-    if (!raw) return HOOKS_PREFETCH_DEFAULT
-    const value = Number(raw)
-    if (!Number.isInteger(value) || value < HOOKS_PREFETCH_MIN || value > HOOKS_PREFETCH_MAX)
-        throw new Error(`HOOKS_PREFETCH 必须是 ${HOOKS_PREFETCH_MIN}-${HOOKS_PREFETCH_MAX} 之间的整数`)
-    return value
-}
-
-function withPrefetch(rabbitmq, prefetch) {
-    if (/^\s+prefetch:/m.test(rabbitmq)) return rabbitmq.replace(/prefetch:\s*\d+/, `prefetch: ${prefetch}`)
-    return `${rabbitmq.trimEnd()}\n  prefetch: ${prefetch}`
-}
-
-/** 幂等把已有 Hooks 配置的 prefetch 提升到当前目标值。 */
-function ensurePrefetch(content, prefetch) {
-    const rabbitmq = topLevelBlock(content, 'rabbitmq')
-    if (!rabbitmq) return content
-    return content.replace(rabbitmq, withPrefetch(rabbitmq, prefetch))
+function withDefaultPrefetch(rabbitmq) {
+    if (/^\s+prefetch:/m.test(rabbitmq)) return rabbitmq
+    return `${rabbitmq.trimEnd()}\n  prefetch: ${HOOKS_PREFETCH_DEFAULT}`
 }
 
 function createHooksConfig(source, environment = process.env) {
@@ -140,60 +118,61 @@ function createHooksConfig(source, environment = process.env) {
     const rabbitmq = topLevelBlock(source, 'rabbitmq')
     if (!gateway || !rabbitmq) throw new Error('来源 Nacos 配置缺少 gateway 或 rabbitmq，无法生成 Hooks 配置')
     if (!/vhost:\s*"?\/chat-sms"?/.test(rabbitmq)) throw new Error('来源 RabbitMQ 配置 vhost 必须为 /chat-sms')
-    return `# 服务监听配置。
+    return ensureSendmockMetadataSecret(`# 服务监听配置。
 server:
-  # 容器内 HTTP 监听端口：设备回执、健康检查和 Swagger。
+  # 容器内 HTTP 监听端口：SendMock 状态回调、健康检查和 Swagger。
   port: 5110
 
 # 服务间调用与网关身份上下文验签配置；从现有服务复制，必须与 Gateway 保持一致。
 ${gateway}
 
-# 回执转发到 /chat-sms 虚拟主机的回执队列，由 Hooks 并发写回；从 Dispatch 复制。
-# prefetch 同时决定未确认消息数与写回并发度，设为 1 可回到逐条串行。
-${withPrefetch(rabbitmq, resolveHooksPrefetch(environment))}
+# Hooks 只读取 prefetch 限制计费发件箱并发发布数，不再消费设备回执队列；从 Dispatch 复制。
+${withDefaultPrefetch(rabbitmq)}
 ${databaseConfig(environment)}
-`
+`)
 }
 
 function validateHooksConfig(content) {
     if (!/^\s+port:\s*5110\s*$/m.test(content)) throw new Error('Hooks Nacos 配置缺少 server.port: 5110')
     if (!/^rabbitmq:/m.test(content) || !content.includes('/chat-sms')) throw new Error('Hooks Nacos 配置缺少 rabbitmq（vhost /chat-sms）')
     if (!content.includes('chat-web-srm:')) throw new Error('Hooks Nacos 配置缺少 database.chat-web-srm')
-    if (!content.includes('chat-web-skyline:')) throw new Error('Hooks Nacos 配置缺少 database.chat-web-skyline')
     const prefetch = Number(/^\s+prefetch:\s*(\d+)/m.exec(content)?.[1])
-    if (!Number.isInteger(prefetch) || prefetch < HOOKS_PREFETCH_MIN || prefetch > HOOKS_PREFETCH_MAX)
+    if (!Number.isInteger(prefetch) || prefetch < HOOKS_PREFETCH_MIN || prefetch > HOOKS_PREFETCH_MAX) {
         throw new Error(`Hooks RabbitMQ prefetch 必须为 ${HOOKS_PREFETCH_MIN}-${HOOKS_PREFETCH_MAX} 之间的整数`)
+    }
     if (!content.includes('service_token:') || !content.includes('secret:')) throw new Error('Hooks Nacos 配置缺少网关凭据')
+    const sendmockMetadataSecret = readSendmockMetadataSecret(content)
+    if (!sendmockMetadataSecret || sendmockMetadataSecret.trim().length < 32) {
+        throw new Error('Hooks Nacos 配置缺少 sendmock.sms_metadata_secret 或密钥长度不足 32 个字符')
+    }
     return content
 }
 
 async function ensureHooksConfig(environment = process.env) {
     const dataId = environment.NACOS_CONFIG_DATA_ID?.trim() || 'chat-web-hooks-service.yaml'
-    const skyline = await readConfig('chat-web-skyline-service.yaml', environment)
-    if (!skyline) throw new Error('未找到 chat-web-skyline-service.yaml，无法复制 database.chat-web-skyline')
     const existing = await readConfig(dataId, environment)
     if (existing) {
-        const updated = ensurePrefetch(ensureSkylineDatabase(existing, skyline), resolveHooksPrefetch(environment))
+        const updated = ensureSendmockMetadataSecret(existing)
         validateHooksConfig(updated)
         if (updated !== existing) await writeConfig(dataId, updated, environment)
         return updated !== existing
     }
     const source = await readConfig('chat-web-dispatch-service.yaml', environment)
     if (!source) throw new Error('未找到 chat-web-dispatch-service.yaml，无法复制网关和 RabbitMQ 配置')
-    const created = ensureSkylineDatabase(createHooksConfig(source, environment), skyline)
+    const created = createHooksConfig(source, environment)
     await writeConfig(dataId, validateHooksConfig(created), environment)
     return true
 }
 
-/** 网关路由：/api/observe 去掉前缀后转发到 Hooks 的 /simbank/webhook。 */
+/** 网关路由：/api/hooks 去掉前缀后转发到 Hooks 的 /sendmock/sms/webhook。 */
 const HOOKS_ROUTE = {
-    id: 'observe-webhook',
-    prefix: '/api/observe',
+    id: 'hooks-sendmock-webhook',
+    prefix: '/api/hooks',
     serviceName: 'chat-web-hooks-service',
     fallbackUrl: 'http://chat-web-hooks-service:5110'
 }
-/** 设备回执开放接口：网关不校验登录态，Hooks 也不校验签名。 */
-const HOOKS_PUBLIC_PATH = '/api/observe/simbank/webhook'
+/** SendMock 回调开放接口：网关不校验登录态，Hooks 使用 metadata 中的 HMAC-SHA256 签名验真。 */
+const HOOKS_PUBLIC_PATH = '/api/hooks/sendmock/sms/webhook'
 
 function ensureGatewayRoute(content, route = HOOKS_ROUTE) {
     if (content.includes(`prefix: ${route.prefix}`) || content.includes(`prefix: "${route.prefix}"`)) return content
@@ -250,9 +229,7 @@ module.exports = {
     validateHooksConfig,
     ensureGatewayRoute,
     ensurePublicPath,
-    ensureSkylineDatabase,
-    ensurePrefetch,
-    resolveHooksPrefetch,
-    skylineDatabaseBlock,
+    ensureSendmockMetadataSecret,
+    readSendmockMetadataSecret,
     HOOKS_PUBLIC_PATH
 }

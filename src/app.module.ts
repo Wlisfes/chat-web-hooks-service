@@ -4,39 +4,32 @@ import { APP_GUARD } from '@nestjs/core'
 import { AuthorizationGuard, AuthorizationModule, GatewayPrincipalGuard, GatewayPrincipalModule } from '@wlisfes/chat-web-base-schema/auth'
 import { HttpResponseModule } from '@wlisfes/chat-web-base-schema/interceptor'
 import { forRootNacosRuntimeOptions, NacosModule } from '@wlisfes/chat-web-base-schema/nacos'
-import { RabbitmqModule, setupSimbankWebhookTopology } from '@wlisfes/chat-web-base-schema/rabbitmq'
-import { setupSkylineLoggerTopology, setupSrmUserBillingTopology } from '@wlisfes/chat-web-base-schema/rabbitmq'
+import { RabbitmqModule, setupSrmUserBillingTopology } from '@wlisfes/chat-web-base-schema/rabbitmq'
 import type { ConfirmChannel } from 'amqplib'
 import { AppController } from '@/app.controller'
 import { AppService } from '@/app.service'
 import { DatabaseModule } from '@/database/database.module'
 import { HealthModule } from '@/health/health.module'
-import { HOOKS_RABBITMQ_VHOST } from '@/modules/simbank/simbank.constants'
-import { HooksLoggerModule } from '@/modules/logger/logger.module'
-import { SimbankModule } from '@/modules/simbank/simbank.module'
+import { SENDMOCK_RABBITMQ_VHOST } from '@/modules/sendmock/sendmock.constants'
 import { SendmockModule } from '@/modules/sendmock/sendmock.module'
 
-/** 回执入队后由本服务并发写回发送状态，并带上原来绑在写回上的供应商计费事件。 */
+/** 计费发件箱仍发布到 SMS 计费交换机，只声明该交换机与路由所需拓扑。 */
 async function setupHooksTopology(channel: ConfirmChannel): Promise<void> {
-    await setupSimbankWebhookTopology(channel)
     await setupSrmUserBillingTopology(channel)
-    await setupSkylineLoggerTopology(channel)
 }
 
-/** 回执接收服务：接收设备回执后入队，再按 prefetch 有界并发写回发送状态。 */
+/** SendMock 回调服务：验签后直接写回发送状态，并通过计费发件箱异步发布成功事件。 */
 @Module({
     imports: [
         HttpResponseModule,
         ConfigModule.forRoot({ isGlobal: true }),
         NacosModule.forRoot(forRootNacosRuntimeOptions(process.env)),
-        RabbitmqModule.forRoot({ vhost: HOOKS_RABBITMQ_VHOST, setup: setupHooksTopology }),
+        RabbitmqModule.forRoot({ vhost: SENDMOCK_RABBITMQ_VHOST, setup: setupHooksTopology }),
         DatabaseModule,
         GatewayPrincipalModule,
         AuthorizationModule,
         HealthModule,
-        SimbankModule,
-        SendmockModule,
-        HooksLoggerModule
+        SendmockModule
     ],
     controllers: [AppController],
     providers: [

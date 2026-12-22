@@ -6,14 +6,17 @@ export type BillingRecord = Pick<
     'keyId' | 'msgId' | 'userKeyId' | 'simbankKeyId' | 'portKeyId' | 'payMode' | 'segments' | 'cost'
 >
 
-/** 先付、后付都在发送成功或已送达时扣费。付款模式缺失或仍是提交成功时不扣费。 */
+/** 先付、后付都在发送成功或已送达时扣费，失败或非终态不扣费。 */
 export function billingTriggerOf(
     payMode: SrmSchema.TbSrmUserPayMode | null | undefined,
     status: SrmSchema.TbSrmSimbankMessageSendStatus
 ): SrmSchema.TbSrmBillingOutboxTrigger | undefined {
-    if (!payMode) return undefined
-    if (status !== SrmSchema.TbSrmSimbankMessageSendStatus.SUCCESS && status !== SrmSchema.TbSrmSimbankMessageSendStatus.DELIVERED)
+    if (!payMode) {
         return undefined
+    }
+    if (status !== SrmSchema.TbSrmSimbankMessageSendStatus.SUCCESS && status !== SrmSchema.TbSrmSimbankMessageSendStatus.DELIVERED) {
+        return undefined
+    }
     return SrmSchema.TbSrmBillingOutboxTrigger.SUCCESS
 }
 
@@ -23,7 +26,9 @@ export function createSrmUserBilling(
     occurredTime: Date
 ): SrmUserBillingPayload | undefined {
     const trigger = billingTriggerOf(record.payMode, status)
-    if (!trigger || !record.msgId) return undefined
+    if (!trigger || !record.msgId) {
+        return undefined
+    }
     return {
         eventId: record.msgId,
         msgId: record.msgId,

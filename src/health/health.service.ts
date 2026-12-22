@@ -16,7 +16,7 @@ export class HealthService {
         return { status: 'UP', timestamp: new Date().toISOString() }
     }
 
-    /** 回执要入队并写回发送记录，RabbitMQ 或数据库未就绪时不接收回执。 */
+    /** 回调要写回发送记录并发布计费事件，RabbitMQ 或数据库未就绪时不对外报告就绪。 */
     public async getReadiness(): Promise<HealthDto.ServiceReadinessResponseDto> {
         const rabbitmqConnected = this.rabbitmqService.isReady()
         const database = await this.databaseStatus()
